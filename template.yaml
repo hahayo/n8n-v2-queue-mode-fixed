@@ -1,0 +1,454 @@
+# yaml-language-server: $schema=https://schema.zeabur.app/template.json
+# Based on 6LRV95 by SEAFOODHOLDHAND, with 9 critical fixes applied.
+# See: https://zeabur.com/templates/6LRV95
+apiVersion: zeabur.com/v1
+kind: Template
+metadata:
+    name: N8N v2 Queue Mode (Fixed)
+spec:
+    description: N8N v2 queue mode with worker & external task runners - version-pinned, shared secrets, correct paths
+    coverImage: https://i.imgur.com/Hm4GdsP.png
+    icon: https://i.imgur.com/KUcP61Z.png
+    variables:
+        - key: PUBLIC_DOMAIN
+          type: DOMAIN
+          name: Domain
+          description: What is the domain you want for your N8N instance?
+        - key: SHARED_N8N_ENCRYPTION_KEY
+          type: PASSWORD
+          name: N8N Encryption Key
+          description: Shared encryption key for all n8n services (auto-generated)
+        - key: SHARED_RUNNERS_AUTH_TOKEN
+          type: PASSWORD
+          name: Task Runners Auth Token
+          description: Shared auth token for task runner communication (auto-generated)
+    tags:
+        - Automation
+        - Workflow
+        - N8N v2
+        - Task Runners
+        - Queue Mode
+    readme: |-
+        # N8N v2 Queue Mode (Fixed)
+
+        Based on [6LRV95](https://zeabur.com/templates/6LRV95) by SEAFOODHOLDHAND, with critical fixes:
+
+        1. Version pinned to **2.11.4** (no unstable `stable` tag)
+        2. Shared secrets via template variables (encryption key & runner auth token)
+        3. Volume path `/home/node/.n8n` (matches official image user)
+        4. `N8N_DEFAULT_BINARY_DATA_MODE=database` (required for queue mode)
+        5. `DB_POSTGRESDB_DATABASE=${POSTGRES_DATABASE}` (correct Zeabur variable)
+        6. `N8N_NATIVE_PYTHON_RUNNER=true` on all services
+        7. Worker `--concurrency=5`
+        8. `GENERIC_TIMEZONE=Asia/Taipei`
+        9. No unnecessary `rm -f config` or `N8N_BLOCK_ENV_ACCESS_IN_NODE=false`
+
+        ## Architecture
+
+        - **PostgreSQL 17** - Data persistence
+        - **Redis 7** - Job queue
+        - **n8n-main** - Web UI + task broker (port 5678/5679)
+        - **n8n-worker** - Workflow execution (concurrency=5)
+        - **task-runners** - Sandboxed JS/Python code execution
+    services:
+        # ───────────────────────────────────────────
+        # PostgreSQL 17
+        # ───────────────────────────────────────────
+        - name: PostgreSQL
+          icon: https://raw.githubusercontent.com/zeabur/service-icons/main/marketplace/postgresql.svg
+          template: PREBUILT_V2
+          spec:
+            source:
+                image: postgres:17
+                command:
+                    - docker-entrypoint.sh
+                    - -c
+                    - config_file=/etc/postgresql/postgresql.conf
+            ports:
+                - id: database
+                  port: 5432
+                  type: TCP
+            volumes:
+                - id: data
+                  dir: /var/lib/postgresql/data
+            instructions:
+                - title: Connection String
+                  content: postgresql://${POSTGRES_USERNAME}:${POSTGRES_PASSWORD}@${PORT_FORWARDED_HOSTNAME}:${DATABASE_PORT_FORWARDED_PORT}/${POSTGRES_DATABASE}
+                - title: PostgreSQL Connect Command
+                  content: psql "postgresql://${POSTGRES_USERNAME}:${POSTGRES_PASSWORD}@${PORT_FORWARDED_HOSTNAME}:${DATABASE_PORT_FORWARDED_PORT}/${POSTGRES_DATABASE}"
+                - title: PostgreSQL username
+                  content: ${POSTGRES_USERNAME}
+                - title: PostgreSQL password
+                  content: ${POSTGRES_PASSWORD}
+                - title: PostgreSQL database
+                  content: ${POSTGRES_DATABASE}
+                - title: PostgreSQL host
+                  content: ${PORT_FORWARDED_HOSTNAME}
+                - title: PostgreSQL port
+                  content: ${DATABASE_PORT_FORWARDED_PORT}
+            env:
+                PGDATA:
+                    default: /var/lib/postgresql/data/pgdata
+                    expose: false
+                POSTGRES_CONNECTION_STRING:
+                    default: postgresql://${POSTGRES_USERNAME}:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${POSTGRES_DATABASE}
+                    expose: false
+                POSTGRES_DATABASE:
+                    default: ${POSTGRES_DB}
+                    expose: true
+                POSTGRES_DB:
+                    default: zeabur
+                    expose: true
+                POSTGRES_HOST:
+                    default: ${CONTAINER_HOSTNAME}
+                    expose: true
+                POSTGRES_PASSWORD:
+                    default: ${PASSWORD}
+                    expose: true
+                POSTGRES_PORT:
+                    default: ${DATABASE_PORT}
+                    expose: true
+                POSTGRES_URI:
+                    default: ${POSTGRES_CONNECTION_STRING}
+                    expose: true
+                POSTGRES_USER:
+                    default: root
+                    expose: false
+                POSTGRES_USERNAME:
+                    default: ${POSTGRES_USER}
+                    expose: true
+            configs:
+                - path: /etc/postgresql/postgresql.conf
+                  template: |
+                    listen_addresses = '*'
+                    max_connections = 100
+                    shared_buffers = 128MB
+                    dynamic_shared_memory_type = posix
+                    max_wal_size = 1GB
+                    min_wal_size = 80MB
+                    log_timezone = 'Asia/Taipei'
+                    datestyle = 'iso, mdy'
+                    timezone = 'Asia/Taipei'
+                    lc_messages = 'en_US.utf8'
+                    lc_monetary = 'en_US.utf8'
+                    lc_numeric = 'en_US.utf8'
+                    lc_time = 'en_US.utf8'
+                    default_text_search_config = 'pg_catalog.english'
+                  permission: null
+                  envsubst: null
+
+        # ───────────────────────────────────────────
+        # n8n Main (Web UI + Task Broker)
+        # ───────────────────────────────────────────
+        - name: N8N
+          icon: https://i.imgur.com/KUcP61Z.png
+          template: PREBUILT_V2
+          dependencies:
+            - PostgreSQL
+            - Redis
+          spec:
+            source:
+                image: n8nio/n8n:2.11.4
+            ports:
+                - id: web
+                  port: 5678
+                  type: HTTP
+                - id: taskbroker
+                  port: 5679
+                  type: TCP
+            volumes:
+                - id: data
+                  dir: /home/node/.n8n
+            instructions:
+                - title: N8N Encryption Key
+                  content: ${SHARED_N8N_ENCRYPTION_KEY}
+                - title: N8N Runners Auth Token
+                  content: ${SHARED_RUNNERS_AUTH_TOKEN}
+            env:
+                # --- Database ---
+                DB_TYPE:
+                    default: postgresdb
+                    expose: false
+                DB_POSTGRESDB_DATABASE:
+                    default: ${POSTGRES_DATABASE}
+                    expose: false
+                DB_POSTGRESDB_HOST:
+                    default: ${POSTGRES_HOST}
+                    expose: false
+                DB_POSTGRESDB_PASSWORD:
+                    default: ${POSTGRES_PASSWORD}
+                    expose: false
+                DB_POSTGRESDB_PORT:
+                    default: ${POSTGRES_PORT}
+                    expose: false
+                DB_POSTGRESDB_USER:
+                    default: ${POSTGRES_USERNAME}
+                    expose: false
+                # --- Core ---
+                N8N_ENCRYPTION_KEY:
+                    default: ${SHARED_N8N_ENCRYPTION_KEY}
+                    expose: false
+                N8N_HOST:
+                    default: ${ZEABUR_WEB_DOMAIN}
+                    expose: false
+                N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS:
+                    default: "true"
+                    expose: false
+                N8N_DEFAULT_BINARY_DATA_MODE:
+                    default: database
+                    expose: false
+                GENERIC_TIMEZONE:
+                    default: Asia/Taipei
+                    expose: false
+                NODE_ENV:
+                    default: production
+                    expose: false
+                WEBHOOK_URL:
+                    default: ${ZEABUR_WEB_URL}
+                    expose: false
+                # --- Queue Mode ---
+                EXECUTIONS_MODE:
+                    default: queue
+                    expose: false
+                OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS:
+                    default: "true"
+                    expose: false
+                QUEUE_BULL_REDIS_HOST:
+                    default: ${REDIS_HOST}
+                    expose: false
+                QUEUE_BULL_REDIS_PASSWORD:
+                    default: ${REDIS_PASSWORD}
+                    expose: false
+                QUEUE_BULL_REDIS_PORT:
+                    default: ${REDIS_PORT}
+                    expose: false
+                # --- Task Runners ---
+                N8N_RUNNERS_ENABLED:
+                    default: "true"
+                    expose: false
+                N8N_RUNNERS_MODE:
+                    default: external
+                    expose: false
+                N8N_RUNNERS_AUTH_TOKEN:
+                    default: ${SHARED_RUNNERS_AUTH_TOKEN}
+                    expose: false
+                N8N_RUNNERS_BROKER_LISTEN_ADDRESS:
+                    default: 0.0.0.0
+                    expose: false
+                N8N_NATIVE_PYTHON_RUNNER:
+                    default: "true"
+                    expose: false
+            configs: []
+          domainKey: PUBLIC_DOMAIN
+
+        # ───────────────────────────────────────────
+        # Redis 7
+        # ───────────────────────────────────────────
+        - name: Redis
+          icon: https://raw.githubusercontent.com/zeabur/service-icons/main/marketplace/redis.svg
+          template: PREBUILT_V2
+          spec:
+            source:
+                image: redis:7-alpine
+            ports:
+                - id: database
+                  port: 6379
+                  type: TCP
+            volumes:
+                - id: data
+                  dir: /data
+            instructions:
+                - title: Command to connect to your Redis
+                  content: redis-cli -h ${PORT_FORWARDED_HOSTNAME} -p ${DATABASE_PORT_FORWARDED_PORT} -a ${REDIS_PASSWORD}
+                - title: Redis Connection String
+                  content: redis://:${REDIS_PASSWORD}@${PORT_FORWARDED_HOSTNAME}:${DATABASE_PORT_FORWARDED_PORT}
+                - title: Redis password
+                  content: ${REDIS_PASSWORD}
+                - title: Redis host
+                  content: ${PORT_FORWARDED_HOSTNAME}
+                - title: Redis port
+                  content: ${DATABASE_PORT_FORWARDED_PORT}
+            env:
+                REDIS_ARGS:
+                    default: --requirepass ${REDIS_PASSWORD}
+                    expose: false
+                REDIS_CONNECTION_STRING:
+                    default: redis://:${REDIS_PASSWORD}@${REDIS_HOST}:${REDIS_PORT}
+                    expose: true
+                REDIS_HOST:
+                    default: ${CONTAINER_HOSTNAME}
+                    expose: true
+                REDIS_PASSWORD:
+                    default: ${PASSWORD}
+                    expose: true
+                REDIS_PORT:
+                    default: ${DATABASE_PORT}
+                    expose: true
+                REDIS_URI:
+                    default: ${REDIS_CONNECTION_STRING}
+                    expose: true
+            configs: []
+
+        # ───────────────────────────────────────────
+        # n8n Worker (concurrency=5)
+        # ───────────────────────────────────────────
+        - name: worker
+          icon: https://i.imgur.com/KUcP61Z.png
+          template: PREBUILT_V2
+          dependencies:
+            - PostgreSQL
+            - Redis
+            - N8N
+          spec:
+            source:
+                image: n8nio/n8n:2.11.4
+                command:
+                    - n8n
+                args:
+                    - worker
+                    - --concurrency=5
+            ports:
+                - id: taskbroker
+                  port: 5679
+                  type: TCP
+            volumes:
+                - id: data
+                  dir: /home/node/.n8n
+            env:
+                # --- Database ---
+                DB_TYPE:
+                    default: postgresdb
+                    expose: false
+                DB_POSTGRESDB_DATABASE:
+                    default: ${POSTGRES_DATABASE}
+                    expose: false
+                DB_POSTGRESDB_HOST:
+                    default: ${POSTGRES_HOST}
+                    expose: false
+                DB_POSTGRESDB_PASSWORD:
+                    default: ${POSTGRES_PASSWORD}
+                    expose: false
+                DB_POSTGRESDB_PORT:
+                    default: ${POSTGRES_PORT}
+                    expose: false
+                DB_POSTGRESDB_USER:
+                    default: ${POSTGRES_USERNAME}
+                    expose: false
+                # --- Core ---
+                N8N_ENCRYPTION_KEY:
+                    default: ${SHARED_N8N_ENCRYPTION_KEY}
+                    expose: false
+                N8N_HOST:
+                    default: ${ZEABUR_WEB_DOMAIN}
+                    expose: false
+                N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS:
+                    default: "true"
+                    expose: false
+                N8N_DEFAULT_BINARY_DATA_MODE:
+                    default: database
+                    expose: false
+                GENERIC_TIMEZONE:
+                    default: Asia/Taipei
+                    expose: false
+                NODE_ENV:
+                    default: production
+                    expose: false
+                WEBHOOK_URL:
+                    default: ${ZEABUR_WEB_URL}
+                    expose: false
+                # --- Queue Mode ---
+                EXECUTIONS_MODE:
+                    default: queue
+                    expose: false
+                OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS:
+                    default: "true"
+                    expose: false
+                QUEUE_BULL_REDIS_HOST:
+                    default: ${REDIS_HOST}
+                    expose: false
+                QUEUE_BULL_REDIS_PASSWORD:
+                    default: ${REDIS_PASSWORD}
+                    expose: false
+                QUEUE_BULL_REDIS_PORT:
+                    default: ${REDIS_PORT}
+                    expose: false
+                # --- Task Runners ---
+                N8N_RUNNERS_ENABLED:
+                    default: "true"
+                    expose: false
+                N8N_RUNNERS_MODE:
+                    default: external
+                    expose: false
+                N8N_RUNNERS_AUTH_TOKEN:
+                    default: ${SHARED_RUNNERS_AUTH_TOKEN}
+                    expose: false
+                N8N_RUNNERS_BROKER_LISTEN_ADDRESS:
+                    default: 0.0.0.0
+                    expose: false
+                N8N_NATIVE_PYTHON_RUNNER:
+                    default: "true"
+                    expose: false
+            configs: []
+
+        # ───────────────────────────────────────────
+        # Task Runners (sandboxed JS/Python execution)
+        # ───────────────────────────────────────────
+        - name: runners
+          icon: https://i.imgur.com/KUcP61Z.png
+          template: PREBUILT_V2
+          dependencies:
+            - worker
+          spec:
+            source:
+                image: n8nio/runners:2.11.4
+            env:
+                N8N_RUNNERS_AUTH_TOKEN:
+                    default: ${SHARED_RUNNERS_AUTH_TOKEN}
+                    expose: false
+                N8N_RUNNERS_AUTO_SHUTDOWN_TIMEOUT:
+                    default: "15"
+                    expose: false
+                N8N_RUNNERS_TASK_BROKER_URI:
+                    default: http://worker:5679
+                    expose: false
+                N8N_NATIVE_PYTHON_RUNNER:
+                    default: "true"
+                    expose: false
+            configs:
+                # Override default n8n-task-runners.json to unlock Python stdlib/external imports
+                # (default config ships empty allowlists that override env vars - known n8n bug)
+                # Reference: https://github.com/hahayo/n8n-TaskRunners-Starter
+                - path: /etc/n8n-task-runners.json
+                  template: |
+                    {
+                      "task-runners": [
+                        {
+                          "runner-type": "javascript",
+                          "workdir": "/home/runner",
+                          "command": "/usr/local/bin/node",
+                          "args": ["--disallow-code-generation-from-strings", "--disable-proto=delete", "/opt/runners/task-runner-javascript/dist/start.js"],
+                          "health-check-server-port": "5681",
+                          "allowed-env": ["PATH", "GENERIC_TIMEZONE", "NODE_OPTIONS", "NODE_PATH", "N8N_RUNNERS_AUTO_SHUTDOWN_TIMEOUT", "N8N_RUNNERS_TASK_TIMEOUT", "N8N_RUNNERS_MAX_CONCURRENCY", "N8N_SENTRY_DSN", "N8N_VERSION", "ENVIRONMENT", "DEPLOYMENT_NAME", "HOME"],
+                          "env-overrides": {
+                            "NODE_FUNCTION_ALLOW_BUILTIN": "crypto",
+                            "NODE_FUNCTION_ALLOW_EXTERNAL": "moment",
+                            "N8N_RUNNERS_HEALTH_CHECK_SERVER_HOST": "0.0.0.0"
+                          }
+                        },
+                        {
+                          "runner-type": "python",
+                          "workdir": "/home/runner",
+                          "command": "/opt/runners/task-runner-python/.venv/bin/python",
+                          "args": ["-m", "src.main"],
+                          "health-check-server-port": "5682",
+                          "allowed-env": ["PATH", "N8N_RUNNERS_LAUNCHER_LOG_LEVEL", "N8N_RUNNERS_AUTO_SHUTDOWN_TIMEOUT", "N8N_RUNNERS_TASK_TIMEOUT", "N8N_RUNNERS_MAX_CONCURRENCY", "N8N_SENTRY_DSN", "N8N_VERSION", "ENVIRONMENT", "DEPLOYMENT_NAME"],
+                          "env-overrides": {
+                            "PYTHONPATH": "/opt/runners/task-runner-python",
+                            "N8N_RUNNERS_STDLIB_ALLOW": "*",
+                            "N8N_RUNNERS_EXTERNAL_ALLOW": "*"
+                          }
+                        }
+                      ]
+                    }
+                  permission: null
+                  envsubst: null
