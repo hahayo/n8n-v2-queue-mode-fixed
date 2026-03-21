@@ -1,5 +1,5 @@
 # yaml-language-server: $schema=https://schema.zeabur.app/template.json
-# Based on 6LRV95 by SEAFOODHOLDHAND, with 9 critical fixes applied.
+# Based on 6LRV95 by SEAFOODHOLDHAND, with 12 critical fixes applied.
 # See: https://zeabur.com/templates/6LRV95
 apiVersion: zeabur.com/v1
 kind: Template
@@ -33,7 +33,7 @@ spec:
 
         Based on [6LRV95](https://zeabur.com/templates/6LRV95) by SEAFOODHOLDHAND, with critical fixes:
 
-        1. Version pinned to **2.11.4** (no unstable `stable` tag)
+        1. Version pinned to **2.12.3** (no unstable `stable` tag)
         2. Shared secrets via template variables (encryption key & runner auth token)
         3. Volume path `/home/node/.n8n` (matches official image user)
         4. `N8N_DEFAULT_BINARY_DATA_MODE=database` (required for queue mode)
@@ -148,7 +148,7 @@ spec:
             - Redis
           spec:
             source:
-                image: n8nio/n8n:2.11.4
+                image: n8nio/n8n:2.12.3
             ports:
                 - id: web
                   port: 5678
@@ -301,7 +301,7 @@ spec:
             - N8N
           spec:
             source:
-                image: n8nio/n8n:2.11.4
+                image: n8nio/n8n:2.12.3
                 command:
                     - n8n
                 args:
@@ -339,7 +339,7 @@ spec:
                     default: ${SHARED_N8N_ENCRYPTION_KEY}
                     expose: false
                 N8N_HOST:
-                    default: ${ZEABUR_WEB_DOMAIN}
+                    default: ${PUBLIC_DOMAIN}
                     expose: false
                 N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS:
                     default: "true"
@@ -354,7 +354,7 @@ spec:
                     default: production
                     expose: false
                 WEBHOOK_URL:
-                    default: ${ZEABUR_WEB_URL}
+                    default: https://${PUBLIC_DOMAIN}
                     expose: false
                 # --- Queue Mode ---
                 EXECUTIONS_MODE:
@@ -400,7 +400,7 @@ spec:
             - worker
           spec:
             source:
-                image: n8nio/runners:2.11.4
+                image: n8nio/runners:2.12.3
             env:
                 N8N_RUNNERS_AUTH_TOKEN:
                     default: ${SHARED_RUNNERS_AUTH_TOKEN}

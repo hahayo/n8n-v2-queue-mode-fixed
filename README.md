@@ -34,7 +34,7 @@
 
 | # | Fix | Why |
 |---|-----|-----|
-| 1 | Version pinned to **2.11.4** | `stable` tag causes main/worker/runner version mismatch |
+| 1 | Version pinned to **2.12.3** | `stable` tag causes main/worker/runner version mismatch |
 | 2 | Shared secrets via template variables | Each service's `${PASSWORD}` is independently generated, causing encryption key desync |
 | 3 | Volume path `/home/node/.n8n` | Official image user is `node`, home is `/home/node` not `/root` |
 | 4 | `N8N_DEFAULT_BINARY_DATA_MODE=database` | Required for queue mode - binary data must be in DB for cross-worker sharing |
